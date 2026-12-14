@@ -46,67 +46,70 @@
 
       <form id="settings">
         <div id="single-fields">
-          <div class="two">
-            <label>班級
-              <select id="class-name">
-                <option value="701">701</option>
-                <option value="702">702</option>
-                <option value="703">703</option>
-                <option value="704">704</option>
-                <option value="705">705</option>
-                <option value="706">706</option>
-                <option value="707">707</option>
-                <option value="708">708</option>
-                <option value="709">709</option>
-                <option value="710">710</option>
-                <option value="七甲">7甲</option>
-                <option value="七乙">7乙</option>
-                <option value="七丙">7丙</option>
-              </select>
-            </label>
-            <label>座號
-              <select id="seat">
-                <option value="01">01</option>
-                <option value="02">02</option>
-                <option value="03">03</option>
-                <option value="04">04</option>
-                <option value="05">05</option>
-                <option value="06">06</option>
-                <option value="07">07</option>
-                <option value="08">08</option>
-                <option value="09">09</option>
-                <option value="10">10</option>
-                <option value="11">11</option>
-                <option value="12">12</option>
-                <option value="13">13</option>
-                <option value="14">14</option>
-                <option value="15">15</option>
-                <option value="16">16</option>
-                <option value="17">17</option>
-                <option value="18">18</option>
-                <option value="19">19</option>
-                <option value="20">20</option>
-                <option value="21">21</option>
-                <option value="22">22</option>
-                <option value="23">23</option>
-                <option value="24">24</option>
-                <option value="25">25</option>
-                <option value="26">26</option>
-                <option value="27">27</option>
-                <option value="28">28</option>
-                <option value="29">29</option>
-                <option value="30">30</option>
-                <option value="31">31</option>
-                <option value="32">32</option>
-                <option value="33">33</option>
-                <option value="34">34</option>
-                <option value="35">35</option>
-              </select>
+          <div id="teacher-test-banner" hidden style="background:#fef3c7; border:1.5px solid #f59e0b; color:#92400e; border-radius:10px; padding:10px 12px; font-size:0.88rem; font-weight:700; margin-bottom:10px;">🧪 教師測試模式：免輸入班級座號姓名，直接開始試玩（不寫入試算表）</div>
+          <div id="single-identity-fields">
+            <div class="two">
+              <label>班級
+                <select id="class-name">
+                  <option value="701">701</option>
+                  <option value="702">702</option>
+                  <option value="703">703</option>
+                  <option value="704">704</option>
+                  <option value="705">705</option>
+                  <option value="706">706</option>
+                  <option value="707">707</option>
+                  <option value="708">708</option>
+                  <option value="709">709</option>
+                  <option value="710">710</option>
+                  <option value="七甲">7甲</option>
+                  <option value="七乙">7乙</option>
+                  <option value="七丙">7丙</option>
+                </select>
+              </label>
+              <label>座號
+                <select id="seat">
+                  <option value="01">01</option>
+                  <option value="02">02</option>
+                  <option value="03">03</option>
+                  <option value="04">04</option>
+                  <option value="05">05</option>
+                  <option value="06">06</option>
+                  <option value="07">07</option>
+                  <option value="08">08</option>
+                  <option value="09">09</option>
+                  <option value="10">10</option>
+                  <option value="11">11</option>
+                  <option value="12">12</option>
+                  <option value="13">13</option>
+                  <option value="14">14</option>
+                  <option value="15">15</option>
+                  <option value="16">16</option>
+                  <option value="17">17</option>
+                  <option value="18">18</option>
+                  <option value="19">19</option>
+                  <option value="20">20</option>
+                  <option value="21">21</option>
+                  <option value="22">22</option>
+                  <option value="23">23</option>
+                  <option value="24">24</option>
+                  <option value="25">25</option>
+                  <option value="26">26</option>
+                  <option value="27">27</option>
+                  <option value="28">28</option>
+                  <option value="29">29</option>
+                  <option value="30">30</option>
+                  <option value="31">31</option>
+                  <option value="32">32</option>
+                  <option value="33">33</option>
+                  <option value="34">34</option>
+                  <option value="35">35</option>
+                </select>
+              </label>
+            </div>
+            <label>* 姓名 <strong style="color:#b91c1c">（⚠️ 填寫錯誤將酌扣成績）</strong>
+              <input id="player-name" maxlength="15" placeholder="請填寫真實姓名（如：陳小美）" autocomplete="off" required>
             </label>
           </div>
-          <label>* 姓名 <strong style="color:#b91c1c">（⚠️ 填寫錯誤將酌扣成績）</strong>
-            <input id="player-name" maxlength="15" placeholder="請填寫真實姓名（如：陳小美）" autocomplete="off" required>
-          </label>
           <label>旅程探索長度
             <select id="pace">
               <option value="full">標準冒險 · 擲骰 1–4 格探索</option>
@@ -233,8 +236,8 @@
   <script src="data-embedded.js?v=5.0"></script>
   <script src="map-data.js?v=5.0"></script>
   <script src="core.js?v=5.0"></script>
-  <script src="integration-config.js?v=20261214_v2"></script>
-  <script src="score-submit-modal.js?v=20261214_v2"></script>
-  <script src="game.js?v=20261214_v2"></script>
+  <script src="integration-config.js?v=20261214_v3"></script>
+  <script src="score-submit-modal.js?v=20261214_v3"></script>
+  <script src="game.js?v=20261214_v3"></script>
 </body>
 </html>
