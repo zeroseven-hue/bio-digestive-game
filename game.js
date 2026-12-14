@@ -3,6 +3,9 @@ const C = window.DigestiveCore, $ = id => document.getElementById(id), KEY = 'di
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 let state = null, mode = 'single', bank = window.DIGESTIVE_QUESTIONS, saved = null, sound = false, audio = null, tickAt = 0, pauseFocus = null;
 let isRolling = false;
+if (window.bioTabletStorage) {
+  window.bioTabletStorage.onClear = () => { state = null; saved = null; };
+}
 const TEAM_THEMES = [
   { name: '暖橘隊', color: '#ea580c', border: '#fdba74', lightBg: '#fff7ed', glow: 'rgba(234, 88, 12, 0.35)' },
   { name: '湛藍隊', color: '#0284c7', border: '#7dd3fc', lightBg: '#f0f9ff', glow: 'rgba(2, 132, 199, 0.35)' },
@@ -14,7 +17,9 @@ const colors = TEAM_THEMES.map(t => t.color);
 function save() {
   if (!state) return;
   try {
+    state.updatedAt = new Date().toISOString();
     localStorage.setItem(KEY, JSON.stringify(state));
+    window.BioGameSuite?.noteProgress();
     saved = JSON.stringify(state);
     if ($('storage-status')) $('storage-status').textContent = '進度已自動保存於此瀏覽器。';
   } catch (e) {
@@ -404,6 +409,7 @@ function renderResults() {
   }).join('') + `
     <div class="actions">
       ${state.config.mode === 'single' && state.profile ? '<button id="submit-score" class="primary" style="flex:2;">🚀 查看結算與交卷檢核</button>' : ''}
+      ${state.config.mode === 'team' ? '<button id="btnNextStudentInline" class="secondary">🔄 換下一組同學（清空平板）</button>' : ''}
       <button id="download" class="secondary">📥 下載學習紀錄 (JSON)</button>
       <button id="copy-score" class="secondary">📋 複製成績文字 (斷網備用)</button>
       <button id="print" class="secondary">🖨️ 列印證書 / 存 PDF</button>
@@ -414,6 +420,9 @@ function renderResults() {
   `;
 
   if ($('submit-score')) $('submit-score').onclick = submitScore;
+  if (state.config.mode === 'team' && $('btnNextStudentInline')) {
+    $('btnNextStudentInline').onclick = () => window.BioGameSuite?.confirmNextStudent();
+  }
   if ($('copy-score')) $('copy-score').onclick = copyScore;
   if ($('download')) $('download').onclick = download;
   if ($('print')) $('print').onclick = () => window.print();
@@ -529,6 +538,7 @@ if ($('rule')) $('rule').onchange = () => {
 
 /* 🚀 開局身分確認與數位載具公約控制 (優雅 In-Page Modal，兼具相容 fallback) */
 function executeStartGame(profile, names) {
+  if (profile) window.BioGameSuite?.setTabletStudent(profile, true);
   state = C.create({
     mode,
     names,
@@ -551,8 +561,11 @@ if ($('settings')) {
       const n = $('player-name') ? $('player-name').value.trim() : '';
       const c = $('class-name') ? $('class-name').value : '701';
       const seat = $('seat') ? $('seat').value : '01';
-      if (!n) {
-        if ($('player-name')) $('player-name').focus();
+      if (!(window.BioGameSuite?.isValidName(n) ?? /^[\u4e00-\u9fa5]{2,5}$/.test(n))) {
+        const nameInput = $('player-name');
+        nameInput?.setCustomValidity?.('請輸入 2～5 字中文真實姓名');
+        nameInput?.reportValidity?.();
+        nameInput?.focus();
         return;
       }
 
@@ -595,6 +608,7 @@ if ($('resume')) {
   $('resume').onclick = () => {
     try {
       state = C.restore(saved);
+      if (state.profile) window.BioGameSuite?.setTabletStudent(state.profile);
       render();
       window.scrollTo(0, 0);
     } catch (e) {
@@ -679,8 +693,15 @@ setInterval(() => {
 teamInputs();
 
 // 初始化班級座號
-if ($('class-name')) $('class-name').innerHTML = Array.from({ length: 11 }, (_, i) => `<option>${701 + i}</option>`).join('');
+if ($('class-name') && window.BioGameSuite) {
+  $('class-name').replaceChildren(...window.BioGameSuite.classOptions.map(({value, label}) => new Option(label, value)));
+}
 if ($('seat')) $('seat').innerHTML = Array.from({ length: 35 }, (_, i) => `<option>${String(i + 1).padStart(2, '0')}</option>`).join('');
+
+if ($('class-name') && $('seat') && $('player-name')) {
+  window.BioGameSuite?.attachIdentityForm($('class-name'), $('seat'), $('player-name'));
+  $('player-name').addEventListener?.('input', () => $('player-name').setCustomValidity(''));
+}
 
 try {
   saved = localStorage.getItem(KEY);

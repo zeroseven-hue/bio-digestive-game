@@ -11,9 +11,9 @@
  * 
  * 四大核心防線：
  * 1. 【一、開局登入介面絕對統一】：
- *    - 班級：純數字 701~710 下拉選單（嚴禁出現「班」字）
+ *    - 班級：701～710、7甲、7乙、7丙（送出時沿用既有 GAS 班級值）
  *    - 座號：兩位純數字補零 01~35 下拉選單（嚴禁出現「號」字）
- *    - 姓名：真實全名必填，灰色提示「請輸入真實全名，請勿填寫暱稱」
+ *    - 姓名：真實全名必填，灰色提示「請填寫真實姓名（如：陳小美）」
  *    - 單元：大廳一顯示單元（支援派卷鎖定）；大廳二獨立遊戲自動隱藏單元
  *    - 點擊下一步 ➔ 彈出【二次確認防滑錯 ＋ 課堂載具誠信公約】（核對【701-15 王小明】＋ 嚴禁看YouTube/拍照）
  * 2. 【二、遊戲中途防手滑護城河】：
@@ -39,6 +39,285 @@
   let isGameActive = false;
   let isScoreSubmitted = false;
   let exitGuardEnabled = false;
+  let pendingSubmission = false;
+
+  const TABLET_TIMEOUT = 40 * 60 * 1000;
+  const pageId = location.pathname.replace(/(?:index\.html)?$/, '').replace(/\/$/, '');
+  const dispatchParams = new URLSearchParams(location.search);
+  const dispatchUnit = dispatchParams.get('unit') || dispatchParams.get('file') || '';
+  const gameStorage = window.bioTabletStorage || {};
+  const TABLET_KEY = 'bio_hall2_tablet_session_' + (gameStorage.id || pageId);
+  const LAST_CLASS_KEY = TABLET_KEY + '_class';
+  let tabletSession = readStored(localStorage, TABLET_KEY) || legacyTabletSession();
+  let tabletVerified = false;
+  let lastRoundSubmission;
+  let expiryTimer;
+  let progressActivity;
+  const afterVerification = [];
+  let submissionController;
+
+  function readStored(storage, key) {
+    try {
+      return JSON.parse(storage.getItem(key));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function legacyTabletSession() {
+    const progress = readStored(localStorage, gameStorage.progressKey);
+    const student = readStored(sessionStorage, 'bgs_active_session') ||
+      readStored(sessionStorage, 'bgs_authed_student') ||
+      readStored(localStorage, 'bio_student_profile') ||
+      readStored(localStorage, gameStorage.identityKey) ||
+      (gameStorage.progressHasIdentity ? progress?.profile : null);
+    if (!student?.name) return null;
+    return {
+      student: { ...student, class: storageClass(student.class || student.className || student.cls), seat: String(student.seat || '').padStart(2, '0') },
+      activeAt: Number(student.timestamp) || Date.parse(progress?.updatedAt || progress?.savedAt || progress?.createdAt) || Date.now(), pageId, dispatchUnit
+    };
+  }
+
+  function storageClass(value) {
+    return String(value || '').trim().replace(/班$/, '').replace(/^7([甲乙丙])$/, '七$1');
+  }
+
+  function displayClass(value) {
+    return String(value || '').replace(/^七([甲乙丙])$/, '7$1');
+  }
+
+  function checkValidName(value) {
+    return /^[\u4e00-\u9fa5]{2,5}$/.test(value) && !/(.)\1{2,}/.test(value);
+  }
+
+  function clearTablet() {
+    gameStorage.onClear?.();
+    clearTimeout(expiryTimer);
+    submissionController?.abort();
+    const localKeys = [
+      TABLET_KEY, 'bio_student_profile', 'bgs_active_session', 'bgs_authed_student',
+      LAST_CLASS_KEY, gameStorage.identityKey
+    ];
+    localKeys.filter(Boolean).forEach(key => localStorage.removeItem(key));
+    if (gameStorage.preserveProfile) {
+      const record = readStored(localStorage, gameStorage.progressKey);
+      if (record) {
+        delete record.round;
+        localStorage.setItem(gameStorage.progressKey, JSON.stringify(record));
+      }
+    } else if (gameStorage.progressKey) {
+      localStorage.removeItem(gameStorage.progressKey);
+    }
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith('bgs_last_sub_')) localStorage.removeItem(key);
+    }
+    ['bgs_active_session', 'bgs_authed_student']
+      .forEach(key => sessionStorage.removeItem(key));
+    tabletSession = null;
+    progressActivity = null;
+    tabletVerified = false;
+    disableExitGuard();
+  }
+
+  function resetTablet(nextClass) {
+    clearTablet();
+    if (nextClass) localStorage.setItem(LAST_CLASS_KEY, nextClass);
+    location.reload();
+  }
+
+  function confirmNextStudent() {
+    if (confirm('確認清空本機的身分與作答資料，開始全新作答？')) resetTablet();
+  }
+
+  function checkBioSessionTimeout() {
+    const progress = !tabletSession && readStored(localStorage, gameStorage.progressKey);
+    const activeAt = tabletSession?.activeAt || progressActivity || Date.parse(progress?.updatedAt || progress?.savedAt || progress?.createdAt);
+    if (!activeAt || Date.now() - activeAt < TABLET_TIMEOUT) return false;
+    clearTablet();
+    return true;
+  }
+
+  function scheduleExpiry() {
+    clearTimeout(expiryTimer);
+    const activeAt = tabletSession?.activeAt || progressActivity;
+    if (activeAt) {
+      expiryTimer = setTimeout(() => {
+        if (checkBioSessionTimeout()) location.reload();
+        else scheduleExpiry();
+      }, Math.max(0, activeAt + TABLET_TIMEOUT - Date.now()));
+    }
+  }
+
+  function saveTablet(student, result = null) {
+    tabletSession = { student: { ...student }, activeAt: Date.now(), pageId, dispatchUnit, result };
+    localStorage.setItem(TABLET_KEY, JSON.stringify(tabletSession));
+    scheduleExpiry();
+  }
+
+  function touchTablet() {
+    if (!tabletVerified || !tabletSession || document.hidden) return;
+    if (checkBioSessionTimeout()) {
+      location.reload();
+      return;
+    }
+    if (Date.now() - tabletSession.activeAt < 1000) return;
+    tabletSession.activeAt = Date.now();
+    localStorage.setItem(TABLET_KEY, JSON.stringify(tabletSession));
+    scheduleExpiry();
+  }
+
+  const requestedReset = ['reset', 'fresh'].some(key => dispatchParams.get(key) === '1');
+  if (requestedReset) {
+    clearTablet();
+    const url = new URL(location.href);
+    url.searchParams.delete('reset');
+    url.searchParams.delete('fresh');
+    history.replaceState(history.state, '', url);
+  } else {
+    checkBioSessionTimeout();
+    if (tabletSession) localStorage.setItem(TABLET_KEY, JSON.stringify(tabletSession));
+    // 舊遊戲會讀取這兩個鍵並直接開局。覆核前先移除，驗證開局後再寫入。
+    sessionStorage.removeItem('bgs_active_session');
+    sessionStorage.removeItem('bgs_authed_student');
+    scheduleExpiry();
+  }
+
+  function identityDialog(id, theme, title, student, actions) {
+    const dialog = document.createElement('dialog');
+    injectSuiteStyles();
+    dialog.id = id;
+    dialog.className = 'bgs-overlay bgs-overlay-' + theme.id;
+    dialog.setAttribute('aria-labelledby', id + 'Title');
+    dialog.setAttribute('aria-describedby', id + 'Details');
+    dialog.innerHTML = `
+      <div class="bgs-card bgs-theme-${theme.id}">
+        <h2 class="bgs-title" id="${id}Title"></h2>
+        <p class="bgs-subtitle" id="${id}Details" data-identity></p>
+      </div>`;
+    dialog.querySelector('h2').textContent = title;
+    dialog.querySelector('[data-identity]').textContent =
+      `班級：${displayClass(student.class)}　座號：${student.seat}　姓名：${student.name}`;
+    for (const [label, action] of actions) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'bgs-btn bgs-btn-primary';
+      button.textContent = label;
+      button.addEventListener('click', () => {
+        dialog.close();
+        dialog.remove();
+        action();
+      });
+      dialog.firstElementChild.appendChild(button);
+    }
+    dialog.addEventListener('cancel', event => event.preventDefault());
+    document.body.appendChild(dialog);
+    dialog.showModal();
+  }
+
+  function verifyTablet(options, onVerified) {
+    if (!tabletSession || tabletVerified) {
+      onVerified();
+      return;
+    }
+    afterVerification.push(onVerified);
+    if (document.getElementById('identityVerifyModal')) return;
+    const student = tabletSession.student;
+    if (!student.class || !student.seat || !student.name) {
+      // 草稿尚無完整身分，直接回到乾淨輸入頁。
+      clearTablet();
+      afterVerification.splice(0).forEach(resume => resume());
+      return;
+    }
+    identityDialog('identityVerifyModal', resolveTheme(options), '請覆核平板上的學生身分', student, [
+      ['🙋‍♂️ 我是該生，繼續作答', () => {
+        if (checkBioSessionTimeout()) {
+          location.reload();
+          return;
+        }
+        tabletVerified = true;
+        touchTablet();
+        afterVerification.splice(0).forEach(resume => resume());
+      }],
+      ['🔄 不是我！我是新同學（一鍵清空上一位）', () => resetTablet()]
+    ]);
+  }
+
+  function setNextStudentShortcut(show, theme = resolveTheme({}), group = false) {
+    let footer = document.getElementById('bgsTabletFooter');
+    if (!footer && !show) return;
+    if (!footer) {
+      footer = document.createElement('footer');
+      footer.id = 'bgsTabletFooter';
+      footer.className = 'bgs-theme-' + theme.id;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'bgs-btn bgs-btn-primary';
+      button.id = 'btnNextStudentInline';
+      button.addEventListener('click', confirmNextStudent);
+      footer.appendChild(button);
+      document.body.appendChild(footer);
+    }
+    footer.firstElementChild.textContent = group ? '🔄 換下一組同學（清空平板）' : '🔄 換下一位同學（清空平板）';
+    footer.firstElementChild.hidden = !show;
+    footer.hidden = !show;
+  }
+
+  function bindIdentityDraft(classSel, seatSel, nameInp) {
+    // input 會早於 change；只從座號、姓名欄位接收 input。
+    const save = () => {
+      if (!nameInp.value.trim() && !tabletSession) return;
+      tabletVerified = true;
+      saveTablet({ ...currentStudent, class: classSel.value, seat: seatSel.value, name: nameInp.value.trim() });
+    };
+    classSel.addEventListener('change', () => {
+      const oldStudent = tabletSession?.student;
+      const newClass = classSel.value;
+      if (oldStudent?.class && oldStudent.class !== newClass && (oldStudent.seat || oldStudent.name)) {
+        const switchClass = confirm(`⚠️ 系統偵測到班級已切換為【${displayClass(newClass)} 班】！\n是否清空上一班（${displayClass(oldStudent.class)} 班）的座號姓名與作答紀錄，開始全新作答？`);
+        if (switchClass) resetTablet(newClass);
+        else classSel.value = oldStudent.class;
+        return;
+      }
+      save();
+    });
+    seatSel.addEventListener('change', save);
+    nameInp.addEventListener('input', save);
+  }
+
+  function handleTabletWake() {
+    if (document.hidden) return;
+    if (checkBioSessionTimeout()) {
+      location.reload();
+      return;
+    }
+    if (tabletSession && !tabletVerified) verifyTablet({}, () => touchTablet());
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) tabletVerified = false;
+    else handleTabletWake();
+  });
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) {
+      tabletVerified = false;
+      handleTabletWake();
+    }
+  });
+  window.addEventListener('storage', event => {
+    if ((event.key === TABLET_KEY && !event.newValue) || event.key === null) {
+      if (tabletSession) {
+        clearTimeout(expiryTimer);
+        submissionController?.abort();
+        disableExitGuard();
+        sessionStorage.removeItem('bgs_active_session');
+        sessionStorage.removeItem('bgs_authed_student');
+        location.reload();
+      }
+    }
+  });
+  ['pointerdown', 'keydown', 'input'].forEach(type => {
+    document.addEventListener(type, touchTablet, { capture: true, passive: true });
+  });
 
   // ⚡ 0ms 立即壓制任何既有舊版開局卡片（徹底杜絕畫面閃爍與干擾）
   try {
@@ -178,6 +457,30 @@
       /* ==========================================================================
          BGS BASE RESET & OVERLAY
          ========================================================================== */
+      dialog.bgs-overlay {
+        border: 0;
+        color: inherit;
+        width: 100%;
+        max-width: 100%;
+        height: 100%;
+        max-height: 100%;
+        box-sizing: border-box;
+      }
+      #identityVerifyModal::backdrop { background: #111827; }
+      .bgs-name-warning { color: #b91c1c; }
+      .bgs-overlay .bgs-input, .bgs-overlay .bgs-select {
+        min-width: 0;
+        max-width: 100%;
+        font-size: max(16px, 1rem);
+      }
+      #bgsTabletFooter {
+        position: fixed;
+        z-index: 999998;
+        inset-inline-end: 12px;
+        bottom: max(12px, env(safe-area-inset-bottom));
+        width: min(320px, calc(100% - 24px));
+      }
+      #bgsTabletFooter[hidden], #btnNextStudentInline[hidden] { display: none !important; }
       .bgs-overlay {
         background: rgba(248, 250, 252, 0.88);
         position: fixed;
@@ -1011,6 +1314,18 @@
     injectSuiteStyles();
     initExitGuard();
 
+    if (tabletSession && !tabletVerified) {
+      verifyTablet(options, () => showLogin(options));
+      return;
+    }
+    if (!currentStudent.name && tabletSession) {
+      currentStudent = { ...tabletSession.student };
+      if (tabletSession.pageId !== pageId || tabletSession.dispatchUnit !== dispatchUnit) {
+        currentStudent.unit = '';
+        currentStudent.unitTitle = '';
+      }
+    }
+
     const theme = resolveTheme(options);
     const params = new URLSearchParams(window.location.search);
     const urlUnit = params.get('unit') || params.get('file');
@@ -1083,25 +1398,6 @@
     const cleanDispatched = isDispatch ? cleanUnitTitle(urlUnit) : '';
     const unitTitle = isStandalone ? standaloneUnitName : (options.unitTitle ? cleanUnitTitle(options.unitTitle) : (isDispatch ? cleanDispatched : '[7上] 1-1 生命現象'));
 
-    // 10 分鐘中斷暫存恢復
-    const savedSessionRaw = sessionStorage.getItem('bgs_active_session');
-    if (savedSessionRaw) {
-      try {
-        const savedSession = JSON.parse(savedSessionRaw);
-        const timeDiff = Date.now() - (savedSession.timestamp || 0);
-        if (timeDiff < 10 * 60 * 1000 && savedSession.inProgress) {
-          const resume = confirm(`🔄 偵測到您剛剛未完成的挑戰進度！\n\n【${savedSession.class} - ${savedSession.seat}】${savedSession.name}\n\n是否繼續未完成的挑戰？`);
-          if (resume) {
-            currentStudent = savedSession;
-            isGameActive = true;
-            syncStudentToDom(savedSession);
-            if (typeof options.onStart === 'function') options.onStart(savedSession);
-            return;
-          }
-        }
-      } catch (_) {}
-    }
-
     // 移除已存在的登入浮窗 (防重複)
     const existing = document.getElementById('bgsLoginOverlay');
     if (existing) existing.remove();
@@ -1110,9 +1406,9 @@
     overlay.className = 'bgs-overlay bgs-overlay-' + theme.id;
     overlay.id = 'bgsLoginOverlay';
 
-    const savedClass = localStorage.getItem('bgs_last_class') || '701';
+    const savedClass = storageClass(localStorage.getItem(LAST_CLASS_KEY)) || '701';
     const classOpts = DEFAULT_CLASSES.map(c => {
-      return `<option value="${c}" ${c === savedClass ? 'selected' : ''}>${c}</option>`;
+      return `<option value="${c}" ${c === savedClass ? 'selected' : ''}>${displayClass(c)}</option>`;
     }).join('');
 
     const seatOpts = Array.from({ length: 35 }, (_, i) => {
@@ -1132,7 +1428,7 @@
 
         <div class="bgs-row">
           <div class="bgs-form-group">
-            <label class="bgs-label">班級 (701~710、七甲~七丙)</label>
+            <label class="bgs-label">班級 (701~710、7甲／7乙／7丙)</label>
             <select class="bgs-select" id="bgsClassSelect">${classOpts}</select>
           </div>
           <div class="bgs-form-group">
@@ -1142,8 +1438,8 @@
         </div>
 
         <div class="bgs-form-group">
-          <label class="bgs-label">學生真實全名 (必填真實中文本名)</label>
-          <input type="text" class="bgs-input" id="bgsNameInput" placeholder="請填寫中文真實本名（例：陳立、王小明）" maxlength="10" autocomplete="off" required />
+          <label class="bgs-label" for="bgsNameInput">* 姓名 <strong class="bgs-name-warning">（⚠️ 填寫錯誤將酌扣成績）</strong></label>
+          <input type="text" class="bgs-input" id="bgsNameInput" placeholder="請填寫真實姓名（如：陳小美）" maxlength="10" autocomplete="off" required />
           <div id="bgsNameHint" style="font-size:0.78rem; margin-top:5px; color:#94a3b8; transition:all 0.2s ease;">
             ✍️ 請填寫 2～5 字中文真實全名 (單名如「陳立」亦可)
           </div>
@@ -1185,6 +1481,28 @@
     const seatSel = overlay.querySelector('#bgsSeatSelect');
     const nameInp = overlay.querySelector('#bgsNameInput');
     const nameHint = overlay.querySelector('#bgsNameHint');
+    bindIdentityDraft(classSel, seatSel, nameInp);
+    const unitSel = overlay.querySelector('#bgsUnitSelect');
+    unitSel?.addEventListener('change', () => {
+      if (!tabletSession) return;
+      saveTablet({
+        ...tabletSession.student,
+        unit: unitSel.value,
+        unitTitle: unitSel.selectedOptions[0]?.text
+      }, tabletSession.result);
+    });
+    if (unitSel && Array.from(unitSel.options).some(option => option.value === currentStudent.unit)) {
+      unitSel.value = currentStudent.unit;
+    }
+    if (tabletSession?.result) {
+      setNextStudentShortcut(true, theme, tabletSession.result.group);
+      const status = document.createElement('p');
+      status.className = 'bgs-subtitle';
+      status.textContent = tabletSession.result.synced
+        ? '上次成績已登錄試算表。'
+        : '上次成績仍暫存於本機，試算表尚未確認收件。';
+      overlay.querySelector('.bgs-card').append(status, createNextStudentButton(tabletSession.result.group));
+    }
 
     // 記憶前次輸入資料 (方便返回修改時免重打)
     if (currentStudent && currentStudent.name) {
@@ -1197,17 +1515,9 @@
       seatSel.value = currentStudent.seat;
     }
 
-    function checkValidName(str) {
-      if (!str) return false;
-      const clean = str.replace(/\s+/g, '');
-      if (!/^[\u4e00-\u9fa5]{2,5}$/.test(clean)) return false;
-      if (/(.)\1{2,}/.test(clean)) return false; // 封鎖 哈哈哈、啊啊啊等連字
-      return true;
-    }
-
     function updateValidationState() {
       const raw = nameInp.value.trim();
-      const isValid = checkValidName(raw);
+      const isValid = checkValidName(raw.replace(/\s+/g, ''));
 
       if (isValid) {
         btnNext.disabled = false;
@@ -1253,6 +1563,12 @@
 
     nameInp.addEventListener('input', updateValidationState);
     nameInp.addEventListener('change', updateValidationState);
+    nameInp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (!btnNext.disabled) btnNext.click();
+      }
+    });
 
     // 初始化檢驗狀態
     updateValidationState();
@@ -1283,9 +1599,9 @@
         inProgress: true
       };
 
-      localStorage.setItem('bgs_last_class', cls);
-      sessionStorage.setItem('bgs_active_session', JSON.stringify(currentStudent));
-      sessionStorage.setItem('bgs_authed_student', JSON.stringify(currentStudent));
+      localStorage.setItem(LAST_CLASS_KEY, cls);
+      tabletVerified = true;
+      saveTablet(currentStudent, tabletSession?.result);
 
       overlay.remove();
       showConfirmModal(options);
@@ -1349,6 +1665,15 @@
 
     document.body.appendChild(overlay);
 
+    const btnStart = overlay.querySelector('#bgsBtnStart');
+    if (btnStart) setTimeout(() => btnStart.focus(), 50);
+    overlay.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (btnStart) btnStart.click();
+      }
+    });
+
     overlay.querySelector('#bgsBtnBack').addEventListener('click', () => {
       overlay.remove();
       showLogin(options);
@@ -1358,6 +1683,11 @@
       overlay.remove();
       isGameActive = true;
       isScoreSubmitted = false;
+      lastRoundSubmission = undefined;
+      saveTablet(currentStudent);
+      setNextStudentShortcut(false);
+      sessionStorage.setItem('bgs_active_session', JSON.stringify(currentStudent));
+      sessionStorage.setItem('bgs_authed_student', JSON.stringify(currentStudent));
       syncStudentToDom(currentStudent);
 
       // 觸發自定義事件供遊戲接聽
@@ -1374,6 +1704,13 @@
     options = options || {};
     injectSuiteStyles();
 
+    if (pendingSubmission || document.getElementById('identityConfirmModal') ||
+        document.getElementById('bgsPromptIdOverlay') || document.getElementById('resultModal')) return;
+    if (tabletSession && !tabletVerified) {
+      verifyTablet(options, () => showResult(options));
+      return;
+    }
+
     // 解析學生資訊
     const prof = resolveStudentProfile(options);
     currentStudent.class = prof.class;
@@ -1381,23 +1718,45 @@
     currentStudent.name = prof.name;
 
     // 若姓名仍為空，先彈出身分補填視窗
-    if (!currentStudent.name) {
+    if (!DEFAULT_CLASSES.includes(prof.class) || !/^(0[1-9]|[12][0-9]|3[0-5])$/.test(prof.seat) ||
+        !checkValidName(prof.name)) {
       promptIdentityBeforeResult(options);
       return;
     }
 
-    renderThreeStageResult(options);
+    confirmSubmissionIdentity(options);
+  }
+
+  function confirmSubmissionIdentity(options) {
+    identityDialog('identityConfirmModal', resolveTheme(options), '交卷前請再次核對身分', currentStudent, [
+      ['✏️ 填錯了，去修正', () => promptIdentityBeforeResult(options)],
+      ['✅ 確認無誤，正式交卷', () => {
+        tabletVerified = true;
+        saveTablet(currentStudent, tabletSession?.result);
+        syncStudentToDom(currentStudent);
+        renderThreeStageResult(options);
+      }]
+    ]);
+  }
+
+  function createNextStudentButton(group = false) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'bgs-btn bgs-btn-primary';
+    button.textContent = group ? '🔄 確認完成，清除並換下一組同學' : '🔄 確認完成，清除並換下一位同學';
+    button.addEventListener('click', confirmNextStudent);
+    return button;
   }
 
   // 若開局未抓到姓名的補填彈窗
   function promptIdentityBeforeResult(options) {
     const theme = resolveTheme(options);
-    const overlay = document.createElement('div');
+    const overlay = document.createElement('dialog');
     overlay.className = 'bgs-overlay bgs-overlay-' + theme.id;
     overlay.id = 'bgsPromptIdOverlay';
 
     const classOpts = DEFAULT_CLASSES.map(c => {
-      return `<option value="${c}" ${c === currentStudent.class ? 'selected' : ''}>${c}</option>`;
+      return `<option value="${c}" ${c === currentStudent.class ? 'selected' : ''}>${displayClass(c)}</option>`;
     }).join('');
 
     const seatOpts = Array.from({ length: 35 }, (_, i) => {
@@ -1417,7 +1776,7 @@
 
         <div class="bgs-row">
           <div class="bgs-form-group">
-            <label class="bgs-label">班級 (701~710、七甲~七丙)</label>
+            <label class="bgs-label">班級 (701~710、7甲／7乙／7丙)</label>
             <select class="bgs-select" id="bgsQuickClass">${classOpts}</select>
           </div>
           <div class="bgs-form-group">
@@ -1427,28 +1786,33 @@
         </div>
 
         <div class="bgs-form-group">
-          <label class="bgs-label">真實姓名 (必填)</label>
-          <input type="text" class="bgs-input" id="bgsQuickName" placeholder="請輸入真實全名，請勿填寫暱稱" maxlength="15" required />
+          <label class="bgs-label" for="bgsQuickName">* 姓名 <strong class="bgs-name-warning">（⚠️ 填寫錯誤將酌扣成績）</strong></label>
+          <input type="text" class="bgs-input" id="bgsQuickName" placeholder="請填寫真實姓名（如：陳小美）" maxlength="15" required />
         </div>
 
         <button type="button" class="bgs-btn bgs-btn-primary" id="bgsQuickConfirm">
-          ✅ 確認身分，自動登錄成績 ➔
+          下一步：核對交卷身分 ➔
         </button>
       </div>
     `;
 
+    overlay.addEventListener('cancel', event => event.preventDefault());
     document.body.appendChild(overlay);
+    overlay.showModal();
 
     const nameInp = overlay.querySelector('#bgsQuickName');
-    nameInp.focus();
+    nameInp.value = currentStudent.name;
+    overlay.querySelector('#bgsQuickClass').focus();
 
+    nameInp.addEventListener('input', () => nameInp.setCustomValidity(''));
     overlay.querySelector('#bgsQuickConfirm').addEventListener('click', () => {
       const cls = overlay.querySelector('#bgsQuickClass').value;
       const seat = overlay.querySelector('#bgsQuickSeat').value;
       const name = nameInp.value.trim();
 
-      if (!name) {
-        alert('⚠️ 請填寫真實姓名，以利成績登錄！');
+      if (!checkValidName(name)) {
+        nameInp.setCustomValidity('請輸入 2～5 字中文真實姓名');
+        nameInp.reportValidity();
         nameInp.focus();
         return;
       }
@@ -1457,18 +1821,20 @@
       currentStudent.seat = seat;
       currentStudent.name = name;
 
-      localStorage.setItem('bgs_last_class', cls);
+      localStorage.setItem(LAST_CLASS_KEY, cls);
       overlay.remove();
-      renderThreeStageResult(options);
+      confirmSubmissionIdentity(options);
     });
   }
 
   // 渲染三階段結算卡片
   function renderThreeStageResult(options) {
     const theme = resolveTheme(options);
-    const overlay = document.createElement('div');
+    const overlay = document.createElement('dialog');
     overlay.className = 'bgs-overlay bgs-overlay-' + theme.id;
-    overlay.id = 'bgsResultOverlay';
+    overlay.id = 'resultModal';
+    overlay.addEventListener('cancel', event => event.preventDefault());
+    pendingSubmission = true;
 
     const score = options.score !== undefined ? options.score : 100;
     const scoreDisplay = options.scoreDisplay || `${score} 分`;
@@ -1487,7 +1853,7 @@
 
         <div style="background:${theme.badgeBg}; border:1.5px solid ${theme.cardBorder}; border-radius:14px; padding:12px; text-align:center; margin-bottom:14px;">
           <div style="font-size:0.85rem; color:#475569; font-weight:700;">
-            選手：${currentStudent.class} - ${currentStudent.seat} ${currentStudent.name}
+            選手：${displayClass(currentStudent.class)} - ${currentStudent.seat} ${currentStudent.name}
           </div>
           <div style="font-size:1.9rem; font-weight:900; color:${theme.accentColor}; margin:4px 0;">
             ${scoreDisplay}
@@ -1495,7 +1861,7 @@
           <div style="font-size:0.82rem; color:#64748b; font-weight:600;">⏱️ 耗時：${duration}</div>
         </div>
 
-        <!-- 🔹 階段一：自動送出 ＋ 絕對鎖死狀態容器 -->
+        <!-- 階段一：交卷狀態 -->
         <div id="bgsStage1Box">
           <button type="button" class="bgs-btn bgs-btn-locked" id="bgsStatusBtn" disabled>
             📡 成績傳送中，請稍候... (請勿連點)
@@ -1511,6 +1877,7 @@
           <button type="button" class="bgs-btn bgs-btn-stage2-extra" id="bgsBtnExtra">
             🚀 🔥 菁英加碼挑戰 10 題 (爭取滿分王者)
           </button>
+          <button type="button" class="bgs-btn bgs-btn-primary" id="bgsViewAnswers">👀 查看作答</button>
           <button type="button" class="bgs-btn bgs-btn-stage2-return" id="bgsBtnReturnTablet">
             📱 挑戰完成，準備交回平板充電車 ➔
           </button>
@@ -1557,16 +1924,28 @@
     `;
 
     document.body.appendChild(overlay);
+    overlay.showModal();
 
     const stage1Box = overlay.querySelector('#bgsStage1Box');
     const stage2Box = overlay.querySelector('#bgsStage2Box');
     const stage3Box = overlay.querySelector('#bgsStage3Box');
-    const statusBtn = overlay.querySelector('#bgsStatusBtn');
     const btnExtra = overlay.querySelector('#bgsBtnExtra');
+    if (options.extraLabel) btnExtra.style.display = 'none';
     const btnReturnTablet = overlay.querySelector('#bgsBtnReturnTablet');
     const btnLockAndReset = overlay.querySelector('#bgsBtnLockAndReset');
+    const group = options.groupMode ?? dispatchParams.get('mode') === 'group-tablet';
+    stage2Box.appendChild(createNextStudentButton(group));
+    const viewAnswers = overlay.querySelector('#bgsViewAnswers');
+    if (options.extraLabel) viewAnswers.textContent = options.extraLabel;
+    viewAnswers.addEventListener('click', () => {
+      overlay.remove();
+      if (options.extraLabel) options.onRetry?.();
+    });
 
-    // 階段一：背景自動提交至 GAS
+    const chosenGameTitle = options.gameTitle || '課堂生物挑戰';
+    const chosenUnitTitle = cleanUnitTitle(currentStudent.unitTitle || currentStudent.unit || chosenGameTitle);
+
+    // 階段一：身分核對完成後送出至 GAS
     const payload = {
       action: 'submitScore',
       class: currentStudent.class,
@@ -1574,102 +1953,86 @@
       seat: currentStudent.seat,
       name: currentStudent.name,
       studentName: currentStudent.name,
-      gameTitle: options.gameTitle || '課堂生物挑戰',
+      gameTitle: chosenGameTitle,
       gameId: options.gameId || location.pathname.split('/').filter(Boolean).pop() || 'biogame',
       score: score,
+      originalScore: score,
+      finalScore: score,
       duration: duration,
       accuracy: options.accuracy || '--',
-      unit: currentStudent.unit || 'general',
-      unitTitle: cleanUnitTitle(currentStudent.unitTitle || ''),
+      unit: chosenGameTitle,
+      units: chosenGameTitle,
+      unitTitle: chosenUnitTitle,
+      topic: chosenUnitTitle,
       errorCount: options.errorCount !== undefined ? options.errorCount : 0,
       keywords: options.keywords || '全對無錯題',
       timestamp: new Date().toISOString()
     };
 
-    // 10 秒防灌水去重檢查
-    const lastSubKey = `bgs_last_sub_${payload.class}_${payload.seat}_${payload.gameTitle}`;
-    const lastSubTime = Number(localStorage.getItem(lastSubKey) || 0);
-    const nowTime = Date.now();
-
-    function proceedToStage2(isDuplicate) {
-      isScoreSubmitted = true;
-      disableExitGuard();
-
-      // 階段一按鈕永久變身為「大綠勾登錄成功徽章」
-      stage1Box.innerHTML = `
-        <div class="bgs-badge-success">
-          🎉 ✅ 挑戰紀錄已永久登錄試算表！${isDuplicate ? ' (已同步最新成績)' : ''}
-        </div>
-      `;
-
-      // 觸發自定義結算完成事件
-      window.dispatchEvent(new CustomEvent('biogame:submitted', { detail: payload }));
-
-      // 動態淡入展開【階段二：雙軌選擇】
-      setTimeout(() => {
-        stage2Box.style.display = 'block';
-      }, 350);
-    }
-
     if (options.requireVerifiedSubmission) {
-      Object.assign(payload, {gameId: options.gameId || 'blackhole', originalScore: score, finalScore: score, units: currentStudent.unitTitle || currentStudent.unit, errorCount: options.errorCount || 0, keywords: options.keywords || '全對無錯題'});
-      async function verifiedSubmit() {
-        statusBtn.disabled = true;
-        statusBtn.textContent = '📡 成績傳送中，請稍候…';
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 8000);
-        try {
-          const response = await fetch(gasUrl, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(payload),signal:controller.signal});
-          if (!response.ok) throw new Error('伺服器未回應');
-          const result = await response.json();
-          if (result.status !== 'success') throw new Error('未確認登錄成功');
-          proceedToStage2(false);
-        } catch (_) {
-          statusBtn.disabled = true;
-          statusBtn.className = 'bgs-btn bgs-btn-primary';
-          statusBtn.textContent = '⚠️ 網路稍有延遲，成績已快照存於本機';
-          try {
-            if (navigator.sendBeacon) navigator.sendBeacon(gasUrl, JSON.stringify(payload));
-          } catch (_) {}
-          setTimeout(() => {
-            proceedToStage2(false);
-          }, 1200);
-        } finally { clearTimeout(timeout); }
-      }
-      verifiedSubmit();
-    } else if (nowTime - lastSubTime < 10000) {
-      // 10秒內重複提交，直接顯示成功徽章
-      setTimeout(() => {
-        proceedToStage2(true);
-      }, 500);
-    } else {
-      localStorage.setItem(lastSubKey, String(nowTime));
-
-      fetch(gasUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(payload)
-      })
-      .then(res => res.json().catch(() => ({ status: 'success' })))
-      .then(() => {
-        proceedToStage2(false);
-      })
-      .catch(err => {
-        console.warn('GAS POST 失敗，切換至 Beacon / Image 回退方案:', err);
-        try {
-          if (navigator.sendBeacon) {
-            navigator.sendBeacon(gasUrl, JSON.stringify(payload));
-          }
-        } catch (_) {}
-        proceedToStage2(false);
+      Object.assign(payload, {
+        gameId: options.gameId || 'blackhole',
+        units: currentStudent.unitTitle || currentStudent.unit
       });
     }
+
+    async function submitResult() {
+      const controller = new AbortController();
+      submissionController = controller;
+      const record = tabletSession;
+      const fingerprint = JSON.stringify({ ...payload, timestamp: undefined, round: options.submissionId });
+      if (lastRoundSubmission?.fingerprint === fingerprint &&
+          Date.now() - lastRoundSubmission.time < 10000) {
+        completeSubmission(true);
+        return;
+      }
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      let synced = false;
+      try {
+        const response = await fetch(gasUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(payload),
+          signal: controller.signal
+        });
+        if (!response.ok) throw new Error('伺服器未回應');
+        const result = await response.json();
+        synced = result.status === 'success';
+      } catch (_) {
+        // 逾時或離線時保留本機成績，不將未經確認的請求顯示為已同步。
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (submissionController !== controller || tabletSession !== record ||
+          !localStorage.getItem(TABLET_KEY)) return;
+      if (synced) lastRoundSubmission = { fingerprint, time: Date.now() };
+      completeSubmission(synced);
+    }
+
+    function completeSubmission(synced) {
+      submissionController = null;
+      pendingSubmission = false;
+      isScoreSubmitted = true;
+      disableExitGuard();
+      saveTablet(currentStudent, { synced, payload, group });
+      stage1Box.innerHTML = `<div class="bgs-badge-success">${synced
+        ? '🎉 ✅ 挑戰紀錄已登錄試算表！'
+        : '⚠️ 試算表尚未確認收件，成績已暫存於本機。'}</div>`;
+      setNextStudentShortcut(true, theme, group);
+      stage2Box.style.display = 'block';
+      if (synced) window.dispatchEvent(new CustomEvent('biogame:submitted', { detail: payload }));
+    }
+
+    submitResult();
 
     // 🔹 階段二雙軌按鈕控制
     btnExtra.addEventListener('click', () => {
       overlay.remove();
       isGameActive = true;
       isScoreSubmitted = false;
+      lastRoundSubmission = undefined;
+      saveTablet(currentStudent);
+      setNextStudentShortcut(false);
       initExitGuard();
       if (typeof options.onBonusChallenge === 'function') {
         options.onBonusChallenge();
@@ -1688,11 +2051,8 @@
 
     // 🔹 階段三交機鎖定控制
     btnLockAndReset.addEventListener('click', () => {
-      // 徹底清除本堂課快取，防跑班污染
-      sessionStorage.clear();
-      localStorage.removeItem('bio_student_profile');
-      localStorage.removeItem('bgs_active_session');
-      localStorage.removeItem('bgs_authed_student');
+      clearTablet();
+      setNextStudentShortcut(false);
 
       // 顯示乾淨鎖定待機畫面
       overlay.innerHTML = `
@@ -1715,34 +2075,18 @@
       }, 2500);
     });
 
-    // 3 分鐘閒置自動重置 (防下一班同學頂替)
-    setTimeout(() => {
-      sessionStorage.clear();
-      localStorage.removeItem('bio_student_profile');
-      localStorage.removeItem('bgs_active_session');
-      localStorage.removeItem('bgs_authed_student');
-      window.location.reload();
-    }, 3 * 60 * 1000);
   }
 
   // 🚀 自動守門員：在 DOMContentLoaded 時自動檢查是否需要登入
-    function triggerAutoLogin() {
+  function triggerAutoLogin() {
     initExitGuard();
 
-    if (window.__DISABLE_BGS_AUTO_LOGIN__) return;
-
-    // 檢查是否已在同一 session 驗證過
-    const authedRaw = sessionStorage.getItem('bgs_authed_student');
-    if (authedRaw) {
-      try {
-        const authed = JSON.parse(authedRaw);
-        if (authed && authed.name && authed.class && authed.seat) {
-          currentStudent = authed;
-          isGameActive = true;
-          syncStudentToDom(authed);
-          return;
-        }
-      } catch (_) {}
+    if (window.__DISABLE_BGS_AUTO_LOGIN__) {
+      verifyTablet({}, () => {
+        if (tabletSession && !currentStudent.name) currentStudent = { ...tabletSession.student };
+        if (tabletSession?.result) setNextStudentShortcut(true, resolveTheme({}), tabletSession.result.group);
+      });
+      return;
     }
 
     // 取得遊戲標題（優先從 document.title 提取乾淨的遊戲名稱，避開 #pauseOverlay 或其他隱藏層的 h1）
@@ -1777,7 +2121,34 @@
         syncStudentToDom(student);
         isGameActive = true;
 
-        // 徹底壓制各遊戲原本舊有的登入介面
+        // 1. 優先呼叫遊戲標準對外啟動函式
+        let started = false;
+        if (typeof window.startGame === 'function') {
+          try { window.startGame(); started = true; } catch (e) { console.warn('window.startGame 執行異常:', e); }
+        } else if (typeof window.startMission === 'function') {
+          try { window.startMission(); started = true; } catch (e) { console.warn('window.startMission 執行異常:', e); }
+        }
+
+        // 2. 若無標準函式，在隱藏舊面板前點擊既有開始按鈕
+        if (!started) {
+          const possibleStartButtons = [
+            document.getElementById('startBtn'),
+            document.getElementById('start-btn'),
+            document.getElementById('btnStart'),
+            document.getElementById('btnStartGame'),
+            document.getElementById('startGameBtn'),
+            document.getElementById('enter-lab'),
+            document.getElementById('start'),
+            document.getElementById('coverStart')
+          ];
+          for (const btn of possibleStartButtons) {
+            if (btn && typeof btn.click === 'function') {
+              try { btn.click(); started = true; break; } catch (_) {}
+            }
+          }
+        }
+
+        // 3. 徹底壓制各遊戲原本舊有的登入介面
         const redundantEls = [
           document.getElementById('start-modal'),
           document.getElementById('setupCard'),
@@ -1788,29 +2159,6 @@
         redundantEls.forEach(el => {
           if (el) el.style.display = 'none';
         });
-
-        // 自動觸發遊戲既有的開始函式或按鈕
-        if (typeof window.startGame === 'function') {
-          try { window.startGame(); return; } catch (_) {}
-        }
-        if (typeof window.startMission === 'function') {
-          try { window.startMission(); return; } catch (_) {}
-        }
-
-        const possibleStartButtons = [
-          document.getElementById('startBtn'),
-          document.getElementById('start-btn'),
-          document.getElementById('btnStart'),
-          document.getElementById('btnStartGame'),
-          document.getElementById('startGameBtn'),
-          document.getElementById('enter-lab'),
-          document.getElementById('start')
-        ];
-        for (const btn of possibleStartButtons) {
-          if (btn && btn.offsetParent !== null && typeof btn.click === 'function') {
-            try { btn.click(); break; } catch (_) {}
-          }
-        }
       }
     });
   }
@@ -1821,7 +2169,36 @@
     triggerAutoLogin();
   }
 
+  function setTabletStudent(student, startRound = false) {
+    currentStudent = { ...currentStudent, ...student, class: storageClass(student.class || student.cls) };
+    tabletVerified = true;
+    saveTablet(currentStudent, startRound ? null : tabletSession?.result);
+    if (startRound) {
+      lastRoundSubmission = undefined;
+      setNextStudentShortcut(false);
+    }
+  }
+
+  function attachIdentityForm(classSelect, seatSelect, nameInput) {
+    const nextClass = storageClass(localStorage.getItem(LAST_CLASS_KEY));
+    const current = tabletSession?.student;
+    if (current?.class || nextClass) classSelect.value = current?.class || nextClass;
+    if (current?.seat) seatSelect.value = current.seat;
+    if (current?.name) nameInput.value = current.name;
+    bindIdentityDraft(classSelect, seatSelect, nameInput);
+  }
+
   global.BioGameSuite = {
+    classOptions: DEFAULT_CLASSES.map(value => ({ value, label: displayClass(value) })),
+    isValidName: checkValidName,
+    setTabletStudent,
+    attachIdentityForm,
+    confirmNextStudent,
+    noteProgress() {
+      if (tabletSession) return;
+      progressActivity = Date.now();
+      scheduleExpiry();
+    },
     showLogin: showLogin,
     showConfirmModal: showConfirmModal,
     showResult: showResult,
