@@ -339,7 +339,7 @@
     const THEME_CONFIGS = {
     pixel: {
       id: 'pixel',
-      name: '活力童趣街機風 (明亮)',
+      name: '活力童趣街機風',
       icon: '🍄',
       subtitle: '任天堂經典闖關 · 請輸入身分登入',
       confirmSubtitle: '防滑錯確認 · 準備投幣進入冒險世界',
@@ -352,7 +352,7 @@
     },
     nature: {
       id: 'nature',
-      name: '清新森林自然風 (明亮)',
+      name: '清新森林自然風',
       icon: '🌿',
       subtitle: '生態探險任務 · 請輸入身分登入',
       confirmSubtitle: '防滑錯確認 · 戴上探險帽準備出發',
@@ -365,7 +365,7 @@
     },
     fantasy: {
       id: 'fantasy',
-      name: '典雅古羊皮紙公會 (明亮)',
+      name: '典雅古羊皮紙公會',
       icon: '⚔️',
       subtitle: '冒險者公會登錄 · 請輸入身分登入',
       confirmSubtitle: '防滑錯確認 · 羊皮契約簽署即刻生效',
@@ -378,7 +378,7 @@
     },
     warm: {
       id: 'warm',
-      name: '日系明亮暖木工坊 (明亮)',
+      name: '日系明亮暖木工坊',
       icon: '🍱',
       subtitle: '課堂實驗工坊 · 請輸入身分登入',
       confirmSubtitle: '防滑錯確認 · 主廚配方研究即將啟動',
@@ -391,7 +391,7 @@
     },
     scifi: {
       id: 'scifi',
-      name: '清透冰川科技風 (明亮)',
+      name: '清透冰川科技風',
       icon: '🚀',
       subtitle: '星艦生物資料庫 · 請輸入身分登入',
       confirmSubtitle: '防滑錯確認 · 避免成績登記至其他同學座號',
@@ -1428,11 +1428,11 @@
 
         <div class="bgs-row">
           <div class="bgs-form-group">
-            <label class="bgs-label">班級 (701~710、7甲／7乙／7丙)</label>
+            <label class="bgs-label">班級</label>
             <select class="bgs-select" id="bgsClassSelect">${classOpts}</select>
           </div>
           <div class="bgs-form-group">
-            <label class="bgs-label">座號 (01~35)</label>
+            <label class="bgs-label">座號</label>
             <select class="bgs-select" id="bgsSeatSelect">${seatOpts}</select>
           </div>
         </div>
@@ -1440,9 +1440,7 @@
         <div class="bgs-form-group">
           <label class="bgs-label" for="bgsNameInput">* 姓名 <strong class="bgs-name-warning">（⚠️ 填寫錯誤將酌扣成績）</strong></label>
           <input type="text" class="bgs-input" id="bgsNameInput" placeholder="請填寫真實姓名（如：陳小美）" maxlength="10" autocomplete="off" required />
-          <div id="bgsNameHint" style="font-size:0.78rem; margin-top:5px; color:#94a3b8; transition:all 0.2s ease;">
-            ✍️ 請填寫 2～5 字中文真實全名 (單名如「陳立」亦可)
-          </div>
+          <div id="bgsNameHint" style="font-size:0.78rem; margin-top:5px; color:#94a3b8; display:none; transition:all 0.2s ease;"></div>
         </div>
 
         ${isStandalone ? `
@@ -1528,8 +1526,9 @@
         nameInp.style.borderColor = '#22c55e';
         nameInp.style.boxShadow = '0 0 0 3px rgba(34, 197, 94, 0.2)';
         if (nameHint) {
+          nameHint.style.display = 'block';
           nameHint.style.color = '#16a34a';
-          nameHint.textContent = '✅ 姓名格式正確！請點擊下一步';
+          nameHint.textContent = '✅ 姓名格式正確！';
         }
       } else {
         btnNext.disabled = true;
@@ -1541,20 +1540,23 @@
         nameInp.style.boxShadow = 'none';
         if (nameHint) {
           if (raw.length === 0) {
-            nameHint.style.color = '#94a3b8';
-            nameHint.textContent = '✍️ 請填寫 2～5 字中文真實全名 (單名如「陳立」亦可)';
-          } else if (raw.length === 1) {
-            nameHint.style.color = '#f59e0b';
-            nameHint.textContent = '⚠️ 姓名至少需 2 個中文字 (例如：陳立)';
-          } else if (/[a-zA-Z0-9]/.test(raw)) {
-            nameHint.style.color = '#ef4444';
-            nameHint.textContent = '🛑 禁止填寫英數字代碼或暱稱，請填中文全名';
-          } else if (/(.)\1{2,}/.test(raw)) {
-            nameHint.style.color = '#ef4444';
-            nameHint.textContent = '🛑 請填寫真實姓名，勿填寫重複字玩笑話';
+            nameHint.style.display = 'none';
+            nameHint.textContent = '';
           } else {
-            nameHint.style.color = '#f59e0b';
-            nameHint.textContent = '⚠️ 請輸入 2～5 字繁體中文真實本名';
+            nameHint.style.display = 'block';
+            if (raw.length === 1) {
+              nameHint.style.color = '#f59e0b';
+              nameHint.textContent = '⚠️ 姓名至少需 2 個中文字 (例如：陳立)';
+            } else if (/[a-zA-Z0-9]/.test(raw)) {
+              nameHint.style.color = '#ef4444';
+              nameHint.textContent = '🛑 禁止填寫英數字代碼或暱稱，請填中文全名';
+            } else if (/(.)\1{2,}/.test(raw)) {
+              nameHint.style.color = '#ef4444';
+              nameHint.textContent = '🛑 請填寫真實姓名，勿填寫重複字玩笑話';
+            } else {
+              nameHint.style.color = '#f59e0b';
+              nameHint.textContent = '⚠️ 請輸入 2～5 字繁體中文真實本名';
+            }
           }
         }
       }
@@ -1776,11 +1778,11 @@
 
         <div class="bgs-row">
           <div class="bgs-form-group">
-            <label class="bgs-label">班級 (701~710、7甲／7乙／7丙)</label>
+            <label class="bgs-label">班級</label>
             <select class="bgs-select" id="bgsQuickClass">${classOpts}</select>
           </div>
           <div class="bgs-form-group">
-            <label class="bgs-label">座號 (01~35)</label>
+            <label class="bgs-label">座號</label>
             <select class="bgs-select" id="bgsQuickSeat">${seatOpts}</select>
           </div>
         </div>
