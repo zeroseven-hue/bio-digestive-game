@@ -45,6 +45,8 @@
   const pageId = location.pathname.replace(/(?:index\.html)?$/, '').replace(/\/$/, '');
   const dispatchParams = new URLSearchParams(location.search);
   const dispatchUnit = dispatchParams.get('unit') || dispatchParams.get('file') || '';
+  const isTeacherPreview = dispatchParams.get('preview') === 'teacher' && dispatchParams.get('student') !== '1';
+  let teacherPreviewLaunched = false;
   const gameStorage = window.bioTabletStorage || {};
   const TABLET_KEY = 'bio_hall2_tablet_session_' + (gameStorage.id || pageId);
   const LAST_CLASS_KEY = TABLET_KEY + '_class';
@@ -167,7 +169,11 @@
   }
 
   const requestedReset = ['reset', 'fresh'].some(key => dispatchParams.get(key) === '1');
-  if (requestedReset) {
+  if (isTeacherPreview) {
+    // 教師預覽模式：不讀寫學生平板 session，避免覆蓋課堂資料
+    sessionStorage.removeItem('bgs_active_session');
+    sessionStorage.removeItem('bgs_authed_student');
+  } else if (requestedReset) {
     clearTablet();
     const url = new URL(location.href);
     url.searchParams.delete('reset');
@@ -1308,9 +1314,156 @@
     };
   }
 
+  function renderTeacherPreviewBanner() {
+    if (document.getElementById('bgsTeacherPreviewBanner')) return;
+    const banner = document.createElement('div');
+    banner.id = 'bgsTeacherPreviewBanner';
+    banner.style.cssText = [
+      'position:fixed',
+      'top:10px',
+      'right:10px',
+      'z-index:99990',
+      'display:inline-flex',
+      'align-items:center',
+      'gap:8px',
+      'padding:6px 12px',
+      'border-radius:999px',
+      'background:#fef3c7',
+      'border:1.5px solid #f59e0b',
+      'color:#92400e',
+      'font-size:12px',
+      'font-weight:800',
+      'box-shadow:0 4px 12px rgba(245,158,11,0.25)',
+      'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft JhengHei",sans-serif',
+      'max-width:calc(100vw - 20px)'
+    ].join(';');
+    const text = document.createElement('span');
+    text.textContent = '👩‍🏫 教師預覽模式（免登入・不登錄成績）';
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', '隱藏教師預覽提示');
+    closeBtn.textContent = '×';
+    closeBtn.style.cssText = 'border:none;background:transparent;color:#92400e;font-size:16px;font-weight:900;line-height:1;cursor:pointer;padding:0 2px;';
+    closeBtn.addEventListener('click', () => banner.remove());
+    banner.append(text, closeBtn);
+    if (document.body) {
+      document.body.appendChild(banner);
+    } else {
+      document.addEventListener('DOMContentLoaded', () => {
+        if (!document.getElementById('bgsTeacherPreviewBanner')) document.body.appendChild(banner);
+      }, { once: true });
+    }
+  }
+
+  function launchTeacherPreview(options) {
+    options = options || {};
+    injectSuiteStyles();
+    renderTeacherPreviewBanner();
+
+    const urlUnit = dispatchParams.get('unit') || dispatchParams.get('file') || '';
+    currentStudent = {
+      class: '701',
+      seat: '01',
+      name: '教師預覽',
+      unit: urlUnit || 'FAST_DEFAULT',
+      unitTitle: urlUnit ? cleanUnitTitle(urlUnit) : '專屬任務',
+      timestamp: Date.now(),
+      inProgress: true,
+      isTeacherPreview: true
+    };
+
+    if (teacherPreviewLaunched) return;
+    teacherPreviewLaunched = true;
+
+    const runLaunch = () => {
+      sessionStorage.setItem('bgs_active_session', JSON.stringify(currentStudent));
+      sessionStorage.setItem('bgs_authed_student', JSON.stringify(currentStudent));
+      syncStudentToDom(currentStudent);
+      isGameActive = true;
+      isScoreSubmitted = false;
+
+      window.dispatchEvent(new CustomEvent('biogame:start', { detail: currentStudent }));
+
+      if (typeof options.onStart === 'function') {
+        options.onStart(currentStudent);
+      }
+    };
+
+    if (document.readyState === 'complete') {
+      setTimeout(runLaunch, 80);
+    } else {
+      window.addEventListener('load', () => setTimeout(runLaunch, 120), { once: true });
+    }
+  }
+
+  function renderTeacherPreviewResult(options) {
+    options = options || {};
+    const theme = resolveTheme(options);
+    const overlay = document.createElement('div');
+    overlay.className = 'bgs-overlay bgs-overlay-' + theme.id;
+    overlay.id = 'resultModal';
+
+    const score = options.score !== undefined ? options.score : 100;
+    const scoreDisplay = options.scoreDisplay || `${score} 分`;
+    const duration = options.duration || '--:--';
+    const accuracyHtml = options.accuracy
+      ? `<div style="font-size:0.82rem; color:#64748b; font-weight:600; margin-top:2px;">🎯 正確率：${options.accuracy}</div>`
+      : '';
+
+    overlay.innerHTML = `
+      <div class="bgs-card bgs-theme-${theme.id}" id="bgsResultCard">
+        <div style="text-align:center; margin-bottom:8px;">
+          <span class="bgs-theme-tag" style="display:inline-flex; align-items:center; gap:6px; font-size:0.75rem; font-weight:800; padding:4px 12px; border-radius:999px;">
+            ${theme.icon} ${theme.name}
+          </span>
+        </div>
+        <h2 class="bgs-title">${theme.settleTitle}</h2>
+        <p class="bgs-subtitle">${options.gameTitle || '課堂生物挑戰'}</p>
+
+        <div style="background:${theme.badgeBg}; border:1.5px solid ${theme.cardBorder}; border-radius:14px; padding:12px; text-align:center; margin-bottom:14px;">
+          <div style="font-size:0.85rem; color:#475569; font-weight:700;">👩‍🏫 教師預覽試玩</div>
+          <div style="font-size:1.9rem; font-weight:900; color:${theme.accentColor}; margin:4px 0;">
+            ${scoreDisplay}
+          </div>
+          <div style="font-size:0.82rem; color:#64748b; font-weight:600;">⏱️ 耗時：${duration}</div>
+          ${accuracyHtml}
+        </div>
+
+        <div style="background:#fef3c7; border:1.5px solid #f59e0b; color:#92400e; border-radius:12px; padding:10px 12px; font-size:0.88rem; font-weight:700; text-align:center; margin-bottom:14px; line-height:1.5;">
+          👩‍🏫 教師預覽模式（本次試玩不登錄成績，未上傳至 Google 試算表）
+        </div>
+
+        <button type="button" class="bgs-btn bgs-btn-primary" id="bgsBtnPreviewRetry">🔄 再試玩一次</button>
+        <button type="button" class="bgs-btn bgs-btn-subtle" id="bgsBtnPreviewClose">👀 查看畫面</button>
+      </div>
+    `;
+
+    document.body.appendChild(overlay);
+    isScoreSubmitted = true;
+
+    overlay.querySelector('#bgsBtnPreviewRetry').addEventListener('click', () => {
+      overlay.remove();
+      if (typeof options.onRetry === 'function') {
+        options.onRetry();
+      } else if (typeof options.onBonusChallenge === 'function') {
+        options.onBonusChallenge();
+      } else {
+        window.location.reload();
+      }
+    });
+
+    overlay.querySelector('#bgsBtnPreviewClose').addEventListener('click', () => {
+      overlay.remove();
+    });
+  }
+
   // 2. 開局登入視窗 (一、開局登入介面絕對統一 · 依主題換裝)
   function showLogin(options) {
     options = options || {};
+    if (isTeacherPreview) {
+      launchTeacherPreview(options);
+      return;
+    }
     injectSuiteStyles();
     initExitGuard();
 
@@ -1708,6 +1861,10 @@
 
     if (pendingSubmission || document.getElementById('identityConfirmModal') ||
         document.getElementById('bgsPromptIdOverlay') || document.getElementById('resultModal')) return;
+    if (isTeacherPreview) {
+      renderTeacherPreviewResult(options);
+      return;
+    }
     if (tabletSession && !tabletVerified) {
       verifyTablet(options, () => showResult(options));
       return;
@@ -2081,6 +2238,14 @@
 
   // 🚀 自動守門員：在 DOMContentLoaded 時自動檢查是否需要登入
   function triggerAutoLogin() {
+    if (isTeacherPreview) {
+      renderTeacherPreviewBanner();
+      if (!window.__DISABLE_BGS_AUTO_LOGIN__) {
+        launchTeacherPreview({});
+      }
+      return;
+    }
+
     initExitGuard();
 
     if (window.__DISABLE_BGS_AUTO_LOGIN__) {
@@ -2209,7 +2374,8 @@
     resolveStudentProfile: resolveStudentProfile,
     syncStudentToDom: syncStudentToDom,
     resolveTheme: resolveTheme,
-    THEME_CONFIGS: THEME_CONFIGS
+    THEME_CONFIGS: THEME_CONFIGS,
+    isTeacherPreview: () => isTeacherPreview
   };
 
   global.showScoreSubmitModal = function (options) {

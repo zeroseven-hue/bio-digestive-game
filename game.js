@@ -1,6 +1,8 @@
 ﻿'use strict';
 const C = window.DigestiveCore, $ = id => document.getElementById(id), KEY = 'digestive_adventure_v2';
-const IS_STUDENT_DISPATCH = typeof location !== 'undefined' && new URLSearchParams(location.search).get('student') === '1';
+const URL_PARAMS = (typeof location !== 'undefined' && typeof URLSearchParams === 'function') ? new URLSearchParams(location.search) : null;
+const IS_TEACHER_PREVIEW = Boolean(URL_PARAMS && URL_PARAMS.get('preview') === 'teacher' && URL_PARAMS.get('student') !== '1');
+const IS_STUDENT_DISPATCH = !IS_TEACHER_PREVIEW;
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 let state = null, mode = 'single', bank = window.DIGESTIVE_QUESTIONS, saved = null, sound = false, audio = null, tickAt = 0, pauseFocus = null;
 let isRolling = false;
@@ -410,7 +412,7 @@ function renderResults() {
   }).join('') + `
     <div class="actions">
       ${IS_STUDENT_DISPATCH && state.config.mode === 'single' && state.profile ? '<button id="submit-score" class="primary" style="flex:2;">🚀 查看結算與交卷檢核</button>' : ''}
-      ${!IS_STUDENT_DISPATCH ? '<div style="flex-basis:100%; background:#fef3c7; border:1.5px solid #f59e0b; color:#92400e; border-radius:10px; padding:8px 12px; font-size:0.88rem; font-weight:700; text-align:center;">🧪 教師測試模式（本次試玩不寫入試算表）</div>' : ''}
+      ${!IS_STUDENT_DISPATCH ? '<div style="flex-basis:100%; background:#fef3c7; border:1.5px solid #f59e0b; color:#92400e; border-radius:10px; padding:8px 12px; font-size:0.88rem; font-weight:700; text-align:center;">👩‍🏫 教師預覽模式（免登入・本次試玩不登錄成績）</div>' : ''}
       ${state.config.mode === 'team' ? '<button id="btnNextStudentInline" class="secondary">🔄 換下一組同學（清空平板）</button>' : ''}
       <button id="download" class="secondary">📥 下載學習紀錄 (JSON)</button>
       <button id="copy-score" class="secondary">📋 複製成績文字 (斷網備用)</button>
@@ -562,7 +564,7 @@ if ($('settings')) {
     if (mode === 'single') {
       if (!IS_STUDENT_DISPATCH) {
         window.playerProfile = null;
-        executeStartGame(null, ['教師測試']);
+        executeStartGame(null, ['教師預覽']);
         return;
       }
       const n = $('player-name') ? $('player-name').value.trim() : '';
